@@ -1,146 +1,201 @@
-import json
-# import requests
+from pypdf import PdfReader 
+import chromadb
 from google import genai
 import os
-from enum import Enum
+from dotenv import load_dotenv
+import time
+import streamlit as st
+from rank_bm25 import BM25Okapi
 
-#Open Router
-# api_key = "Insert api key"
-# url = "https://openrouter.ai/api/v1/embeddings"
+#define embedding function
 
-#google
-api_key = "Insert api key"
-client = genai.Client(api_key=api_key)
+load_dotenv()
+api_key = "api_key"
+clients=genai.Client(api_key='AIzaSyClkeO_PEgWl7hsMJQGnN380KhRghWwU7o')
 MODEL_ID = "gemini-embedding-2"
 
-def model_req(embed_data):
-    #open router
-    # header={
-    #     # "Authorization":f"Bearer {api_key}",
-    #     "x-goog-api-key":{api_key},
-    #     "content_type":"application/json"
-    #     }
-    # payload = {
-    #         # "model":"nvidia/nemotron-3-embed-1b:free",
-    #         "model":"text-embedding-3-small",
-    #         "input": embed_data
-    #     }
-    # response = requests.post(url,headers=header,json=payload)
-    # print(response.json())
-    # vector = response.json()["data"][0]["embedding"]
+#extract the document
+#loop them through enum to index each page number across pages
+#create a list of dictionaries and add them
 
-    #google
-    response = client.models.embed_content(model=MODEL_ID,contents=embed_data)
-    vector= response.embeddings[0].values
-    print(vector)
-    return vector
+#implement multi-doc ingestion
 
-if os.path.exists('vector_db11.json') and os.path.getsize('vector_db11.json') > 0:
-     print("Data already chunked")
-     pass
+# doc_pages = []
 
-else:  
-    with open('rag_data.txt','r',encoding='utf-8') as file:
-        doc = file.read()
+# for docs in os.listdir('docs/'):
+#     # print("doc name :",docs)
+#     doc_pages.append({"source_file":docs,"pages":PdfReader(f"docs/{docs}").pages})
 
-    chunk = doc.split("\n\n")
-    vector_db={}
-    i=0
-    for x in chunk:
-        text=x
-        vector_db[i]={
-            "text":text,
-            "vector":model_req(f"title: none | text: {x}")
-        }
-        i=i+1
+# doc_list=[]
 
-    with open('vector_db11.json','w',encoding='utf-8') as vector_file:
-        json.dump(vector_db,vector_file,indent=4)
-    print("Vector DB created successfully")
+# for text in doc_pages:
+#     for i,t in enumerate(text["pages"]):
+#         doc_list.append({"page_number":i,"page_data":t.extract_text(),"source_file":text["source_file"]})
+# print(doc_list)
 
-user_query = "How deep is pacific ocean?" #How big is the sun, and how hot is its core?
-query_vector =  model_req(f"task: question answering | query: {user_query}")
-# query_vector = [12,0.22,0.14]
-# print(query_vector)
+#loop through the dict in doc_list (page_data)
+#split each dict's page_data by "\n\n"
+#add split data to chunked doc list as {pg_no,chunk}
+#make sure the page numbers are preserved across chunks
 
-keywords = user_query.translate(str.maketrans("","","?/,")).split(" ")
-# print(keywords)
+# chunked_docs=[]
+# for x in doc_list:
+#     chunks=[]
+#     chunks=x['page_data'].split('\n\n')
+#     for d in chunks:
+#         if d.strip():
+#             chunked_docs.append({"page_number":x['page_number'],"chunks":d,"source_file":x["source_file"]})
 
-stop_words = ["the", "is", "at","on","a","was","how","and","its"]
+# print(chunked_docs)
 
-found_context = []
+#import chromadb
+#define storage
+#create collection
+#add the rag data to the collection
+#print results
+#documents = chunked data
+#metadata = page numbers,source files
+#ids = index for db
 
-chunk ={}
-with open('vector_db11.json','r',encoding='utf-8') as x:
-    chunk = json.load(x)
-# print(chunk["0"['text']])
-# print(len(chunk))
-# highest_score =0.7
-tup_val=()
-scored_chunks=[]
+client = chromadb.PersistentClient(path = "./chromadb")
+collection = client.get_or_create_collection(name="house_hold")
+exisitng_ids = collection.get()["ids"]
 
-for x in chunk:
-    coss=0
-    keyword_score =0
-    vector_val=chunk[x]["vector"]
-    text_val = chunk[x]["text"]
-
-    #keyword Search
-    chunk_split = text_val.lower().translate(str.maketrans("","",",/?*&@!.")).split(" ")
-    for kk in keywords:
-        
-        if kk.lower() not in stop_words and kk.lower() in chunk_split:
-            keyword_score +=0.05
-    # print("keyword score : ",keyword_score)
-
-    #Vector Search
-    for a,b in zip(query_vector,vector_val):
-        coss+=a*b
-    tup_val=(coss+keyword_score,chunk[x]["text"])
-    scored_chunks.append(tup_val)       
-    # print(coss)
-    # print(tup_val)
-# print(found_context)
-# print(scored_chunks)
-scored_chunks.sort(reverse=True)
-k=3
-for b in range(k):
-    found_context.append(scored_chunks[b][1])
-# print(found_context)
-
-#Re-ranker
-fval = {}
-for index,text in enumerate(found_context):
-    fval[index] = text
+chunked_doc_list = []
+doc=[]
+metadata = []
+ids=[]
+for ind,text in enumerate(chunked_docs):
+    unique_id = f"{text['source_file']}_chunk_{ind}"
+    if unique_id not in exisitng_ids:
+        doc.append(text['chunks'])
+        metadata.append({"source_page":text['page_number'],"source_file":text['source_file']})
+        ids.append(f"{text['source_file']}_chunk_{ind}")
+        # chunked_doc_list.append({"id":ind,"doc":text['chunks'],"metadata":text['page_number']})
+# print(chunked_doc_list)
 
 
-rerank_prompt = f"""The Query is about \" {user_query} \" and the found context is {fval},
-                    Judge the 3 chunks in found_context and return relevant index numbers separated by a comma (e.g., 0, 1) and nothing else.
-                    If none of the chunks are relevant, return None."""
-rerank_ans = client.models.generate_content(model = "gemini-3.7-flash", contents =rerank_prompt)
-# print(rerank_ans.text)
-routput = []
-if(rerank_ans.text.strip() == "None"):
-    routput = "None"
-elif(len(rerank_ans.text.strip())>1):
-    rtext =rerank_ans.text.split(",")
-    for r in rtext:
-        ival = int(r.strip())
-        routput.append(fval[ival])
-    print(routput)
+
+
+if len(doc)>0:
+    #embedding the chunks in code
+
+    embedd=[]
+
+    for emb in doc:
+        print("Embedding in progess...")
+        em_doc=clients.models.embed_content(model=MODEL_ID,contents=emb)
+        embedd.append(em_doc.embeddings[0].values)
+        time.sleep(5)
+    # print(embedd)
+
+
+    collection.add(embeddings=embedd,
+                   documents=doc,
+                   metadatas=metadata,
+                   ids=ids)   
 else:
-    routput = fval[int(rerank_ans.text.strip())]
+    print("No new chunks to add")
 
-if(routput == "None"):
-    print("Based on the provided context, there is no information available to answer")
-else:
 
-    system_prompt = f"""The Query is about \" {user_query} \" and the found context is \"{routput}\". 
-                        Only anwswer the user's question from the provided context. 
-                        Don't invent new answers. 
-                        Don't use Web search.
-                        Don't hallucinate
-                        The answer must be Grounded to provided context"""
-    
-    response_ans = client.models.generate_content(model = "gemini-3.7-flash", contents =system_prompt)
-    print(response_ans.text)
+#Keyword score retrieval
+#implement BM25
+#tokenizing -split the doc(chunks) into tokens
+#Initializing - intialize the bm25 with the token corpus
+#Scoring - score against the tokenized_query .get_scores(tokenized_query)
+
+chunk_token = []
+
+collect = collection.get()["documents"]
+chunk_ids = collection.get()['ids']
+for x in collect:
+    chunk_token.append(x.lower().split())
+
+
+bm25 = BM25Okapi(chunk_token)
+
+def ask_assistant(query_text:str)->str:
+    #semantic embed
+    query_emb = clients.models.embed_content(model=MODEL_ID,contents=query_text)
+    #keyword score
+    keyword_score = bm25.get_scores(query_text.lower().split())
+    # print("********keyword Score **********")
+    # print(keyword_score)
+    # print("*************************")
+
+    ky_score = []
+    for x,y in zip(keyword_score,chunk_ids):
+        ky_score.append((x,y))
+    ky_score.sort(reverse = True)
+
+    # print("key score pairs : ", ky_score)
+    rrf_score = {}
+    for index,(x,y) in enumerate(ky_score):
+        rank = 1+index
+        rrf_score[y] = rrf_score.get(y, 0.0) + 1/(60+rank)
+    # print("Sparse embeddind")
+    # print("rrf scores: ",rrf_score.items())
+
+
+    #implement Reciprocal Rank fusion
+
+    results = collection.query(
+        query_embeddings=query_emb.embeddings[0].values,
+        n_results=len(collect),
+        include=['documents','metadatas','distances']
+        )
+    # print("******Results***********")
+    # print(results)
+    # print("***************************************")
+    # print(results['metadatas'][0])
+    # print("***************************************")
+    # print(results['documents'][0])
+
+    for index, y in enumerate (results["ids"][0]):
+        rank = 1+index
+        rrf_score[y] = rrf_score.get(y,0.0) + 1/(60+rank)
+    # print("Vector embeddind")
+    # print("rrf : ", rrf_score.items())
+
+    sort_rrf = sorted(rrf_score.items() ,key=lambda x:x[1], reverse=True)
+    # print("Sorted scores" , sort_rrf)
+
+    top_5 = [y for y,x in sort_rrf[:5] ]
+
+    # print("Top 5 values : ", top_5)
+
+    winning_chunks = collection.get(ids=top_5)
+
+    # print("winning_chunks : ",winning_chunks)
+
+    found_context = []
+    for x,y in zip(winning_chunks["documents"],winning_chunks["metadatas"]):
+        found_context.append(f"Source File:{y.get("source_file")} , source page :{y.get("source_page")} , data: {x}")
+
+    system_prompt = f""" Role : You are a household assistant who helps answer queries about user manuals for the purchased products.
+                          The User Query is \" {query_text} \" and the found context for it is \" {found_context} \"
+                          Only answer the question from the above found context.
+                          Do not hallucinate
+                          Do not invent answers
+                          Always ground your answers to the above found context
+                         At the end of the Result, provide citations accordingly to the above found context"""
+
+    generate_ans = clients.models.generate_content(model='gemini-3.8-flash',contents=system_prompt)
+
+    print(generate_ans.text)
+    return generate_ans.text
+ask_assistant("Explain safety and handling in airpods")
+
+st.title("HouseHold Assistant")
+query_text = st.text_input("How can I help you ?")
+if st.button("Ask"):
+    if query_text.strip():
+        with st.spinner("Searching docs..."):
+            response = ask_assistant(query_text)
+            st.write(response)
+    else:
+        st.warning("Ask your question please")
+
+
+
+
